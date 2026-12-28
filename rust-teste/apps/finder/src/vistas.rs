@@ -915,11 +915,14 @@ pub fn record_trash(paths: &[String]) {
     if !gone.is_empty() {
         push_undo(UndoOp::Trash(gone));
         // PR #338: o som do Mac ao mover para o Lixo (uma vez por operação; o apagar definitivo sai acima)
-        if let Some(root) = exe_dir().parent() {
-            let p = wz(&root.join("sons").join("mac").join("move_to_trash.wav").to_string_lossy());
-            use comum::windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
-            unsafe {
-                let _ = PlaySoundW(pc(&p), None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+        // Ajustes > Som > Efeitos Sonoros: "Tocar efeitos sonoros da interface" desligado cala também este som
+        if comum::ajustes::setting("sons_interface", "1") == "1" {
+            if let Some(root) = exe_dir().parent() {
+                let p = wz(&root.join("sons").join("mac").join("move_to_trash.wav").to_string_lossy());
+                use comum::windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
+                unsafe {
+                    let _ = PlaySoundW(pc(&p), None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+                }
             }
         }
     }
