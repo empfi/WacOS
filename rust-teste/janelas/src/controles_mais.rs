@@ -1245,9 +1245,16 @@ fn estado_rolagem(h: HWND) -> [i32; 8] {
     }
     v
 }
-/// depois de uma mensagem do controle: se a rolagem mudou, o Windows desenhou as barras dele: as nossas por cima
-fn depois_rolagem(h: HWND, m: u32) {
-    if matches!(m, WM_NCHITTEST | WM_SETCURSOR | WM_GETTEXT | WM_GETTEXTLENGTH | WM_GETDLGCODE | WM_NCPAINT | WM_ERASEBKGND | WM_GETFONT | WM_GETOBJECT | WM_NCDESTROY | WM_DESTROY) {
+/// depois de uma mensagem do controle: se a rolagem mudou, o Windows desenhou as barras dele: as nossas por cima.
+/// Só nas mensagens que podem mudar a rolagem (ou no arrasto): antes consultava o estado a cada mensagem, inclusive
+/// em cada WM_MOUSEMOVE, e com muitos controles isso pesava no sistema todo
+fn depois_rolagem(h: HWND, m: u32, w_: WPARAM) {
+    let relevante = matches!(
+        m,
+        WM_VSCROLL | WM_HSCROLL | WM_MOUSEWHEEL | WM_KEYDOWN | WM_CHAR | WM_SYSKEYDOWN | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK
+            | WM_SIZE | WM_SETTEXT | WM_TIMER | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_NCMOUSEMOVE | WM_CAPTURECHANGED | WM_PAINT | WM_PRINTCLIENT
+    ) || (m == WM_MOUSEMOVE && w_.0 & 1 != 0);
+    if !relevante {
         return;
     }
     if wstyle(h) & (WS_VSCROLL.0 | WS_HSCROLL.0) == 0 {
@@ -1385,14 +1392,10 @@ fn redesenhar_lista(h: HWND) {
         return;
     }
     unsafe {
-        let dc = GetDC(h);
-        if dc.0.is_null() {
-            return;
-        }
-        com_modo(dono_da_lista(h), || paint_listbox(h, dc));
-        ReleaseDC(h, dc);
+        let _ = InvalidateRect(h, None, false);
     }
 }
+
 /// a lista suspensa pinta no modo do menu dela
 fn dono_da_lista(h: HWND) -> HWND {
     let cb = HWND(unsafe { GetPropW(h, PROP_COMBO) }.0);
@@ -1933,13 +1936,10 @@ fn redesenhar_tipo(h: HWND, t: usize) {
         redesenhar_lista(h);
         return;
     }
+    // no próximo WM_PAINT: sem pintar na hora dentro de cada mensagem (muitas chegam em rajada: barra de progresso,
+    // rolagem, timer)
     unsafe {
-        let dc = GetDC(h);
-        if dc.0.is_null() {
-            return;
-        }
-        com_modo(h, || pintar_tipo(h, dc, t));
-        ReleaseDC(h, dc);
+        let _ = InvalidateRect(h, None, false);
     }
 }
 
@@ -1980,7 +1980,7 @@ unsafe fn proc_mais(h: HWND, m: u32, w_: WPARAM, l: LPARAM, typ: usize) -> LRESU
             if matches!(m, WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE) {
                 paint_field_frame(h);
             } else {
-                depois_rolagem(h, m);
+                depois_rolagem(h, m, w_);
             }
             return r;
         }
@@ -2064,14 +2064,27 @@ unsafe fn proc_mais(h: HWND, m: u32, w_: WPARAM, l: LPARAM, typ: usize) -> LRESU
     if m == WM_ERASEBKGND {
         return LRESULT(1);
     }
+    // na lista suspensa o item sob o mouse só muda de vez em quando: guarda a escolha de antes para não redesenhar a
+    // lista inteira a cada pixel andado pelo mouse
+    let sel_antes = if (t == T_LISTBOX || t == T_POPLIST) && m == WM_MOUSEMOVE { Some(send(h, LB_GETCURSEL_, 0, 0)) } else { None };
     let r = DefSubclassProc(h, m, w_, l);
     // o Windows desenha alguns estados direto (seleção da lista, seta apertada, posição): o nosso por cima de novo
     let redesenha = match t {
-        T_LISTBOX | T_POPLIST => matches!(
-            m,
-            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_KEYDOWN | WM_CHAR | WM_SETFOCUS | WM_KILLFOCUS | WM_VSCROLL | WM_HSCROLL | WM_MOUSEWHEEL | WM_TIMER | WM_CAPTURECHANGED | WM_ENABLE
-                | LB_SETCURSEL_ | LB_SETSEL_ | LB_SETTOPINDEX_ | LB_SELECTSTRING_ | LB_SETCARETINDEX_ | LB_SELITEMRANGE_ | LB_SELITEMRANGEEX_
-        ) || (m == WM_MOUSEMOVE && (t == T_POPLIST || w_.0 & 1 != 0)),
+        T_LISTBOX | T_POPLIST => {
+            if m == WM_MOUSEMOVE {
+                if t == T_POPLIST {
+                    sel_antes != Some(send(h, LB_GETCURSEL_, 0, 0))
+                } else {
+                    w_.0 & 1 != 0
+                }
+            } else {
+                matches!(
+                    m,
+                    WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_KEYDOWN | WM_CHAR | WM_SETFOCUS | WM_KILLFOCUS | WM_VSCROLL | WM_HSCROLL | WM_MOUSEWHEEL | WM_TIMER | WM_CAPTURECHANGED | WM_ENABLE
+                        | LB_SETCURSEL_ | LB_SETSEL_ | LB_SETTOPINDEX_ | LB_SELECTSTRING_ | LB_SETCARETINDEX_ | LB_SELITEMRANGE_ | LB_SELITEMRANGEEX_
+                )
+            }
+        }
         T_COMBOEDIT => {
             matches!(m, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CAPTURECHANGED | WM_ENABLE | WM_SETFOCUS | WM_KILLFOCUS | CB_SHOWDROPDOWN_ | CB_SETCURSEL_ | WM_KEYDOWN | WM_MOUSELEAVE_)
                 || (m == WM_COMMAND && matches!((w_.0 >> 16) as u32, EN_SETFOCUS_ | EN_KILLFOCUS_))
@@ -2088,8 +2101,8 @@ unsafe fn proc_mais(h: HWND, m: u32, w_: WPARAM, l: LPARAM, typ: usize) -> LRESU
     }
     if t == T_LISTBOX || t == T_POPLIST {
         if t == T_LISTBOX {
-            depois_rolagem(h, m);
-        } else if matches!(m, WM_VSCROLL | WM_MOUSEWHEEL | WM_KEYDOWN | WM_SHOWWINDOW) || (m == WM_MOUSEMOVE) {
+            depois_rolagem(h, m, w_);
+        } else if matches!(m, WM_VSCROLL | WM_MOUSEWHEEL | WM_KEYDOWN | WM_SHOWWINDOW) {
             com_modo(dono_da_lista(h), || paint_scrollbars(h));
         }
     }

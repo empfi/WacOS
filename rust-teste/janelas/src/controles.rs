@@ -466,6 +466,21 @@ fn under_of(ctl: HWND) -> u32 {
 }
 
 // ---- desenho com Direct2D num DC (com cópia na memória: sem piscar)
+// O alvo Direct2D, o pincel e a cópia na memória ficam guardados por thread: antes cada pintura de cada controle
+// criava um alvo Direct2D novo (caro; com muitos controles a janela e o resto do sistema engasgavam). Se já houver
+// uma pintura em andamento na mesma thread (controles aninhados), cria um alvo só para ela.
+struct Pincel {
+    ocupado: bool,
+    rt: Option<ID2D1DCRenderTarget>,
+    br: Option<ID2D1SolidColorBrush>,
+    mem: HDC,
+    bmp: HBITMAP,
+    larg: i32,
+    alt: i32,
+}
+thread_local! {
+    static PINCEL: std::cell::RefCell<Option<Pincel>> = const { std::cell::RefCell::new(None) };
+}
 struct Canvas {
     target: HDC,
     mem: HDC,
@@ -477,6 +492,17 @@ struct Canvas {
     /// desenha direto no DC (sem a cópia na memória): o que não for desenhado fica como estava (contornos por cima do
     /// desenho do Windows)
     direto: bool,
+    /// usa o alvo Direct2D guardado na thread (devolvido no Drop)
+    cache: bool,
+}
+fn props_d2d() -> D2D1_RENDER_TARGET_PROPERTIES {
+    D2D1_RENDER_TARGET_PROPERTIES {
+        r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        ..Default::default()
+    }
 }
 impl Canvas {
     fn direto(dc: HDC, r: RECT) -> Canvas {
@@ -485,7 +511,78 @@ impl Canvas {
     fn new(dc: HDC, r: RECT) -> Canvas {
         Canvas::criar(dc, r, false)
     }
+    /// tenta pegar o alvo Direct2D e a cópia na memória guardados na thread; None se já estão em uso
+    fn criar_cache(dc: HDC, r: RECT, direto: bool) -> Option<Canvas> {
+        let f = init()?;
+        let w = (r.right - r.left).max(1);
+        let h = (r.bottom - r.top).max(1);
+        let mut cv = Canvas { target: dc, mem: HDC::default(), bmp: HBITMAP::default(), old: HGDIOBJ::default(), rc: r, rt: None, br: None, direto, cache: true };
+        let ok = unsafe {
+            PINCEL.with(|c| {
+                let mut b = c.borrow_mut();
+                let p = b.get_or_insert_with(|| Pincel { ocupado: false, rt: None, br: None, mem: HDC::default(), bmp: HBITMAP::default(), larg: 0, alt: 0 });
+                if p.ocupado {
+                    return false;
+                }
+                if p.rt.is_none() {
+                    let Ok(rt) = f.d2d.CreateDCRenderTarget(&props_d2d()) else { return false };
+                    let Ok(br) = rt.CreateSolidColorBrush(&col(0.0, 0.0, 0.0, 1.0), None) else { return false };
+                    p.rt = Some(rt);
+                    p.br = Some(br);
+                }
+                let (mut mem, mut bmp) = (p.mem, p.bmp);
+                if !direto {
+                    if mem.0.is_null() {
+                        mem = CreateCompatibleDC(dc);
+                        if mem.0.is_null() {
+                            return false;
+                        }
+                        p.mem = mem;
+                    }
+                    if bmp.0.is_null() || p.larg < w || p.alt < h {
+                        let nw = w.max(p.larg);
+                        let nh = h.max(p.alt);
+                        // bitmap sempre no formato da tela (se o DC da pintura for de memória, um bitmap compatível
+                        // com ele sairia monocromático e ficaria guardado para as outras pinturas)
+                        let tela = GetDC(HWND::default());
+                        let novo = if tela.0.is_null() { HBITMAP::default() } else { CreateCompatibleBitmap(tela, nw, nh) };
+                        if !tela.0.is_null() {
+                            let _ = ReleaseDC(HWND::default(), tela);
+                        }
+                        if novo.0.is_null() {
+                            return false;
+                        }
+                        let _ = SelectObject(mem, novo);
+                        if !bmp.0.is_null() {
+                            let _ = DeleteObject(bmp);
+                        }
+                        p.bmp = novo;
+                        p.larg = nw;
+                        p.alt = nh;
+                        bmp = novo;
+                    }
+                }
+                let rt = p.rt.as_ref().unwrap();
+                let rect = if direto { r } else { RECT { left: 0, top: 0, right: w, bottom: h } };
+                if rt.BindDC(mem, &rect).is_err() {
+                    return false;
+                }
+                rt.BeginDraw();
+                rt.SetTransform(&mat::trans(-(r.left as f32), -(r.top as f32)));
+                p.ocupado = true;
+                cv.mem = mem;
+                cv.bmp = bmp;
+                cv.rt = Some(rt.clone());
+                cv.br = p.br.clone();
+                true
+            })
+        };
+        ok.then_some(cv)
+    }
     fn criar(dc: HDC, r: RECT, direto: bool) -> Canvas {
+        if let Some(cv) = Canvas::criar_cache(dc, r, direto) {
+            return cv;
+        }
         unsafe {
             let (mem, bmp, old) = if direto {
                 (dc, HBITMAP::default(), HGDIOBJ::default())
@@ -495,16 +592,9 @@ impl Canvas {
                 let old = SelectObject(mem, bmp);
                 (mem, bmp, old)
             };
-            let mut cv = Canvas { target: dc, mem, bmp, old, rc: r, rt: None, br: None, direto };
-            let props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                ..Default::default()
-            };
+            let mut cv = Canvas { target: dc, mem, bmp, old, rc: r, rt: None, br: None, direto, cache: false };
             if let Some(f) = init() {
-                if let Ok(rt) = f.d2d.CreateDCRenderTarget(&props) {
+                if let Ok(rt) = f.d2d.CreateDCRenderTarget(&props_d2d()) {
                     let b = if direto { r } else { RECT { left: 0, top: 0, right: r.right - r.left, bottom: r.bottom - r.top } };
                     if rt.BindDC(mem, &b).is_ok() {
                         rt.BeginDraw();
@@ -557,32 +647,22 @@ impl Canvas {
         unsafe { self.rt().FillEllipse(&ell(pt(x, y), r, r), self.br()) }
     }
     fn text(&self, s: &str, r: RectF, size: f32, cc: Cor, al: DWRITE_TEXT_ALIGNMENT, w_: DWRITE_FONT_WEIGHT, wrap: bool) {
-        let Some(f) = init() else { return };
-        let Some(dw) = &f.dw else { return };
-        if s.is_empty() {
+        if s.is_empty() || init().is_none() {
             return;
         }
         let sw: Vec<u16> = s.encode_utf16().collect();
-        unsafe {
-            let Some(mut tf) = comum::cjk::format(dw, &f.face, w_, DWRITE_FONT_STYLE_NORMAL, size, "pt-br") else { return };
-            if !wrap {
-                // a SF Pro é mais larga que a fonte do Windows: encolhe até 85% para caber no controle
-                if let Ok(lay) = dw.CreateTextLayout(&sw, &tf, 10000.0, 1000.0) {
-                    let mut m = DWRITE_TEXT_METRICS::default();
-                    let _ = lay.GetMetrics(&mut m);
-                    let avail = r.right - r.left;
-                    if m.widthIncludingTrailingWhitespace > avail && avail > 0.0 {
-                        let k = (avail / m.widthIncludingTrailingWhitespace).max(0.85);
-                        let Some(t2) = comum::cjk::format(dw, &f.face, w_, DWRITE_FONT_STYLE_NORMAL, size * k, "pt-br") else { return };
-                        tf = t2;
-                    }
+        let mut size2 = size;
+        if !wrap {
+            // a SF Pro é mais larga que a fonte do Windows: encolhe até 85% para caber no controle
+            if let Some(tw) = medida(s, &sw, size, w_) {
+                let avail = r.right - r.left;
+                if tw > avail && avail > 0.0 {
+                    size2 = size * (avail / tw).max(0.85);
                 }
             }
-            let _ = comum::cjk::alinhar(&tf, al);
-            let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            let _ = comum::cjk::quebrar(&tf, if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
-            let tr = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
-            let _ = tf.SetTrimming(&tr, None);
+        }
+        let Some(tf) = formato(size2, w_, al, wrap) else { return };
+        unsafe {
             self.set(cc);
             self.rt().DrawText(&sw, &tf, &r, self.br(), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         }
@@ -591,6 +671,22 @@ impl Canvas {
 impl Drop for Canvas {
     fn drop(&mut self) {
         unsafe {
+            if self.cache {
+                if let Some(rt) = self.rt.take() {
+                    let _ = rt.EndDraw(None, None);
+                }
+                self.br = None;
+                if !self.direto {
+                    let r = self.rc;
+                    let _ = BitBlt(self.target, r.left, r.top, r.right - r.left, r.bottom - r.top, self.mem, 0, 0, SRCCOPY);
+                }
+                PINCEL.with(|c| {
+                    if let Some(p) = c.borrow_mut().as_mut() {
+                        p.ocupado = false;
+                    }
+                });
+                return;
+            }
             if let Some(rt) = self.rt.take() {
                 let _ = rt.EndDraw(None, None);
             }
@@ -610,6 +706,63 @@ impl Drop for Canvas {
 fn rfr(r: RECT) -> RectF {
     rf(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32)
 }
+// ---- formatos e medidas de texto guardados por thread (criar um formato DirectWrite a cada texto de cada controle
+// era caro; o mesmo rótulo repintado sai do cache)
+thread_local! {
+    static FORMATOS: std::cell::RefCell<Option<HashMap<(u32, i32, i32, bool, bool), IDWriteTextFormat>>> = const { std::cell::RefCell::new(None) };
+    static MEDIDAS: std::cell::RefCell<Option<HashMap<(String, u32, i32), f32>>> = const { std::cell::RefCell::new(None) };
+}
+/// formato do DirectWrite guardado (tamanho, peso, alinhamento, quebra de linha e direção do idioma)
+fn formato(size: f32, weight: DWRITE_FONT_WEIGHT, al: DWRITE_TEXT_ALIGNMENT, wrap: bool) -> Option<IDWriteTextFormat> {
+    let f = init()?;
+    let dw = f.dw.as_ref()?;
+    let key = (size.to_bits(), weight.0, al.0, wrap, comum::idioma::rtl());
+    FORMATOS.with(|c| {
+        let mut b = c.borrow_mut();
+        let m = b.get_or_insert_with(HashMap::new);
+        if let Some(t) = m.get(&key) {
+            return Some(t.clone());
+        }
+        if m.len() >= 256 {
+            m.clear();
+        }
+        unsafe {
+            let tf = comum::cjk::format(dw, &f.face, weight, DWRITE_FONT_STYLE_NORMAL, size, "pt-br")?;
+            let _ = comum::cjk::alinhar(&tf, al);
+            let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let _ = comum::cjk::quebrar(&tf, if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
+            let tr = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
+            let _ = tf.SetTrimming(&tr, None);
+            m.insert(key, tf.clone());
+            Some(tf)
+        }
+    })
+}
+/// largura do texto (com os espaços do fim) para o tamanho pedido, guardada por thread
+fn medida(s: &str, sw: &[u16], size: f32, weight: DWRITE_FONT_WEIGHT) -> Option<f32> {
+    let f = init()?;
+    let dw = f.dw.as_ref()?;
+    let key = (s.to_string(), size.to_bits(), weight.0);
+    if let Some(v) = MEDIDAS.with(|c| c.borrow().as_ref().and_then(|m| m.get(&key).copied())) {
+        return Some(v);
+    }
+    let tf = formato(size, weight, DWRITE_TEXT_ALIGNMENT_LEADING, true)?;
+    unsafe {
+        let lay = dw.CreateTextLayout(sw, &tf, 10000.0, 1000.0).ok()?;
+        let mut m = DWRITE_TEXT_METRICS::default();
+        lay.GetMetrics(&mut m).ok()?;
+        let v = m.widthIncludingTrailingWhitespace;
+        MEDIDAS.with(|c| {
+            let mut b = c.borrow_mut();
+            let mm = b.get_or_insert_with(HashMap::new);
+            if mm.len() >= 512 {
+                mm.clear();
+            }
+            mm.insert(key, v);
+        });
+        Some(v)
+    }
+}
 /// largura de um texto (DirectWrite); `trailing`: com os espaços do fim
 fn text_width(s: &str, size: f32, weight: DWRITE_FONT_WEIGHT, trailing: bool) -> Option<f32> {
     let f = init()?;
@@ -619,7 +772,7 @@ fn text_width(s: &str, size: f32, weight: DWRITE_FONT_WEIGHT, trailing: bool) ->
     }
     let sw: Vec<u16> = s.encode_utf16().collect();
     unsafe {
-        let tf = comum::cjk::format(dw, &f.face, weight, DWRITE_FONT_STYLE_NORMAL, size, "pt-br")?;
+        let tf = formato(size, weight, DWRITE_TEXT_ALIGNMENT_LEADING, true)?;
         let lay = dw.CreateTextLayout(&sw, &tf, 4000.0, 400.0).ok()?;
         let mut m = DWRITE_TEXT_METRICS::default();
         lay.GetMetrics(&mut m).ok()?;
@@ -634,8 +787,7 @@ fn text_height(s: &str, size: f32, weight: DWRITE_FONT_WEIGHT, width: f32) -> f3
     }
     let sw: Vec<u16> = s.encode_utf16().collect();
     unsafe {
-        let Some(tf) = comum::cjk::format(dw, &f.face, weight, DWRITE_FONT_STYLE_NORMAL, size, "pt-br") else { return 0.0 };
-        let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
+        let Some(tf) = formato(size, weight, DWRITE_TEXT_ALIGNMENT_CENTER, true) else { return 0.0 };
         let Ok(lay) = dw.CreateTextLayout(&sw, &tf, width, 4000.0) else { return 0.0 };
         let mut m = DWRITE_TEXT_METRICS::default();
         let _ = lay.GetMetrics(&mut m);
@@ -1370,26 +1522,13 @@ fn paint_groups(dlg: HWND, dc: HDC) {
 }
 
 fn redraw_now(h: HWND, typ: usize) {
-    if !visible(h) {
+    if !visible(h) || (typ == T_BUTTON && is_group_box(h)) {
         return;
     }
+    // no próximo WM_PAINT, sem pintar na hora dentro de cada mensagem: o Windows junta vários pedidos num quadro só
+    // (pintar direto com GetDC a cada clique/tecla/timer travava a janela e o resto do sistema)
     unsafe {
-        let dc = GetDC(h);
-        if dc.0.is_null() {
-            return;
-        }
-        com_modo(h, || {
-            if typ == T_BUTTON {
-                if !is_group_box(h) {
-                    paint_button(h, dc);
-                }
-            } else if typ == T_TAB {
-                paint_tab(h, dc);
-            } else if typ == T_COMBO {
-                paint_combo(h, dc);
-            }
-        });
-        ReleaseDC(h, dc);
+        let _ = InvalidateRect(h, None, false);
     }
 }
 
@@ -1892,7 +2031,7 @@ unsafe extern "system" fn ctl_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM, _: us
             if m == WM_SETFOCUS || m == WM_KILLFOCUS || m == WM_ENABLE {
                 paint_field_frame(h);
             } else {
-                depois_rolagem(h, m);
+                depois_rolagem(h, m, w_);
             }
             return r;
         }
