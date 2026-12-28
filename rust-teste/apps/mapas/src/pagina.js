@@ -431,7 +431,7 @@
 
     lado = el('div', 'wacos-vidro'); lado.id = 'wacos-side';
     const topo = el('div', 'w-topo');
-    const bt = el('button', 'w-botao w-redondo', sym('sidebar-left')); bt.title = T('Ocultar Barra Lateral', 'Hide Sidebar'); bt.onclick = () => lateral(false);
+    const bt = el('button', C.dir ? 'w-botao' : 'w-botao w-redondo', sym('sidebar-left')); bt.title = T('Ocultar Barra Lateral', 'Hide Sidebar'); bt.onclick = () => lateral(false);
     topo.append(bt);
     busca = el('div', 'w-busca', sym('magnifyingglass-semibold') + `<input type="text" spellcheck="false" placeholder="${esc(T('Buscar no Mapas', 'Search Maps'))}"><button class="w-limpar">${sym('xmark-circle-fill')}</button>`);
     const inp = busca.querySelector('input');
