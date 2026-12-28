@@ -218,6 +218,9 @@ struct App {
     ocr_area: RectF,
     ocr_copiar: RectF,
     ocr_fechar: RectF,
+    ocr_sel_a: u32,
+    ocr_sel_b: u32,
+    ocr_sel_drag: bool,
 }
 static A: Global<Option<App>> = Global::new(None);
 fn a() -> &'static mut App {
@@ -1542,7 +1545,75 @@ fn detectar_texto() {
     a().ocr_ok = ok;
     a().ocr = true;
     a().ocr_scroll = 0.0;
+    a().ocr_sel_a = 0;
+    a().ocr_sel_b = 0;
+    a().ocr_sel_drag = false;
     invalidate();
+}
+
+fn ocr_corpo() -> RectF {
+    let r = a().ocr_area;
+    rf(r.left + 18.0, r.top + 44.0, r.right - 18.0, r.bottom - 54.0)
+}
+fn ocr_sel_range() -> (u32, u32) {
+    let (x, y) = (a().ocr_sel_a, a().ocr_sel_b);
+    (x.min(y), x.max(y))
+}
+/// posição (em unidades UTF-16 do texto reconhecido) mais perto do ponto
+fn ocr_hit(x: f32, y: f32) -> u32 {
+    let corpo = ocr_corpo();
+    let all = a().ocr_linhas.join("\n");
+    let n = all.encode_utf16().count() as u32;
+    let Ok(lay) = (unsafe { dw().CreateTextLayout(&w(&all), &a().tf_corpo, (corpo.right - corpo.left).max(10.0), 20000.0) }) else { return 0 };
+    let lx = (x - corpo.left).clamp(0.0, (corpo.right - corpo.left).max(10.0));
+    let ly = (y - corpo.top + a().ocr_scroll).max(0.0);
+    let (mut tr_, mut inside) = (FALSE, FALSE);
+    let mut hm = DWRITE_HIT_TEST_METRICS::default();
+    let _ = unsafe { lay.HitTestPoint(lx, ly, &mut tr_, &mut inside, &mut hm) };
+    (hm.textPosition + tr_.as_bool() as u32).min(n)
+}
+/// a palavra na posição, para o duplo clique
+fn ocr_palavra(p: u32) -> (u32, u32) {
+    let cs: Vec<u16> = a().ocr_linhas.join("\n").encode_utf16().collect();
+    let p = (p as usize).min(cs.len());
+    let isw = |c: u16| char::from_u32(c as u32).map(|ch| ch.is_alphanumeric() || ch == '_').unwrap_or(false);
+    let (mut s, mut e) = (p, p);
+    if p < cs.len() && isw(cs[p]) {
+        while s > 0 && isw(cs[s - 1]) { s -= 1; }
+        while e < cs.len() && isw(cs[e]) { e += 1; }
+    } else if p > 0 && isw(cs[p - 1]) {
+        while s > 0 && isw(cs[s - 1]) { s -= 1; }
+        while e < cs.len() && isw(cs[e]) { e += 1; }
+    }
+    (s as u32, e as u32)
+}
+fn ocr_copiar_tudo() -> bool {
+    if !a().ocr_ok || a().ocr_linhas.is_empty() {
+        return false;
+    }
+    let t = a().ocr_linhas.join("\n");
+    comum::util::clipboard_set_text(a().hwnd, &t)
+}
+fn ocr_copiar_selecao() -> bool {
+    let all: Vec<u16> = a().ocr_linhas.join("\n").encode_utf16().collect();
+    let (s, e) = ocr_sel_range();
+    let (s, e) = (s.min(all.len() as u32) as usize, e.min(all.len() as u32) as usize);
+    if e <= s {
+        return false;
+    }
+    comum::util::clipboard_set_text(a().hwnd, &String::from_utf16_lossy(&all[s..e]))
+}
+fn ocr_copiado() {
+    a().copiado_txt = true;
+    unsafe { SetTimer(a().hwnd, T_COPIADO, 1400, None); }
+    invalidate();
+}
+fn fechar_ocr() {
+    if a().ocr_sel_drag {
+        a().ocr_sel_drag = false;
+        unsafe { let _ = ReleaseCapture(); }
+    }
+    a().ocr = false;
 }
 
 fn ocr_max_scroll() -> f32 {
@@ -1678,8 +1749,8 @@ unsafe fn paint_ocr(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, dark: boo
     }
     br.SetColor(&c2(dark, col(1.0, 1.0, 1.0, 0.6), col(0.0, 0.0, 0.0, 0.55)));
     glyph(rt, br, 0xE711, f);
-    // o texto, com rolagem pela roda do mouse
-    let corpo = rf(area.left + 18.0, area.top + 44.0, area.right - 18.0, area.bottom - 54.0);
+    // o texto, com rolagem pela roda do mouse e seleção com o mouse (Ctrl+C copia o trecho)
+    let corpo = ocr_corpo();
     rt.PushAxisAlignedClip(&corpo, D2D1_ANTIALIAS_MODE_ALIASED);
     let all = a().ocr_linhas.join("\n");
     let mut altura = 0.0f32;
@@ -1687,6 +1758,24 @@ unsafe fn paint_ocr(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, dark: boo
         let mut m = DWRITE_TEXT_METRICS::default();
         if lay.GetMetrics(&mut m).is_ok() {
             altura = m.height;
+        }
+        if a().ocr_ok {
+            let n = all.encode_utf16().count() as u32;
+            let (s, e) = ocr_sel_range();
+            let (s, e) = (s.min(n), e.min(n));
+            if e > s {
+                let mut cnt = 0u32;
+                let _ = lay.HitTestTextRange(s, e - s, 0.0, 0.0, None, &mut cnt);
+                if cnt > 0 {
+                    let mut ms = vec![DWRITE_HIT_TEST_METRICS::default(); cnt as usize];
+                    let _ = lay.HitTestTextRange(s, e - s, 0.0, 0.0, Some(&mut ms), &mut cnt);
+                    br.SetColor(&if dark { col(0.13, 0.44, 0.95, 0.58) } else { col(0.04, 0.52, 1.0, 0.28) });
+                    for hm in ms.iter().take(cnt as usize) {
+                        let y0 = corpo.top - a().ocr_scroll + hm.top;
+                        rt.FillRectangle(&rf(corpo.left + hm.left, y0, corpo.left + hm.left + hm.width, y0 + hm.height), br);
+                    }
+                }
+            }
         }
         br.SetColor(&c2(dark, col(1.0, 1.0, 1.0, 0.92), col(0.0, 0.0, 0.0, 0.86)));
         rt.DrawTextLayout(pt(corpo.left, corpo.top - a().ocr_scroll), &lay, br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -2027,19 +2116,23 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     let (area, cp, fx) = (a().ocr_area, a().ocr_copiar, a().ocr_fechar);
                     if hit(&cp, x, y) {
                         a().pressed = B_COPIA_TUDO;
-                        if a().ocr_ok && !a().ocr_linhas.is_empty() {
-                            let t = a().ocr_linhas.join("
-");
-                            if comum::util::clipboard_set_text(a().hwnd, &t) {
-                                a().copiado_txt = true;
-                                SetTimer(h, T_COPIADO, 1400, None);
-                            }
+                        if ocr_copiar_tudo() {
+                            ocr_copiado();
                         }
                     } else if hit(&fx, x, y) {
                         a().pressed = B_FECHA_TEXTO;
-                        a().ocr = false;
+                        fechar_ocr();
                     } else if !hit(&area, x, y) {
-                        a().ocr = false;
+                        fechar_ocr();
+                    } else if a().ocr_ok && hit(&ocr_corpo(), x, y) {
+                        let p = ocr_hit(x, y);
+                        if !app2d::key_down(VK_SHIFT.0) {
+                            a().ocr_sel_a = p;
+                        }
+                        a().ocr_sel_b = p;
+                        a().ocr_sel_drag = true;
+                        a().copiado_txt = false;
+                        SetCapture(h);
                     }
                     invalidate();
                     return LRESULT(0);
@@ -2125,6 +2218,14 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_MOUSEMOVE => {
                 let s = sc();
                 let (x, y) = (get_x_lparam(l) as f32 / s, get_y_lparam(l) as f32 / s);
+                if a().ocr && a().ocr_sel_drag {
+                    let p = ocr_hit(x, y);
+                    if p != a().ocr_sel_b {
+                        a().ocr_sel_b = p;
+                        invalidate();
+                    }
+                    return LRESULT(0);
+                }
                 if a().drawing {
                     let z = zoom();
                     let pg = a().cur.page;
@@ -2164,6 +2265,12 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
             }
             WM_LBUTTONUP => {
+                if a().ocr_sel_drag {
+                    a().ocr_sel_drag = false;
+                    let _ = ReleaseCapture();
+                    invalidate();
+                    return LRESULT(0);
+                }
                 if a().drawing {
                     a().drawing = false;
                     let _ = ReleaseCapture();
@@ -2202,8 +2309,21 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
             }
             WM_LBUTTONDBLCLK => {
+                let s = sc();
+                let (x, y) = (get_x_lparam(l) as f32 / s, get_y_lparam(l) as f32 / s);
+                if a().ocr {
+                    if a().ocr_ok && hit(&ocr_corpo(), x, y) {
+                        let (s0, e0) = ocr_palavra(ocr_hit(x, y));
+                        a().ocr_sel_a = s0;
+                        a().ocr_sel_b = e0;
+                        a().ocr_sel_drag = false;
+                        let _ = ReleaseCapture();
+                        invalidate();
+                    }
+                    return LRESULT(0);
+                }
                 // duplo clique na página: alterna entre ajustar e tamanho real
-                if get_y_lparam(l) as f32 / sc() <= a().tb || a().markup {
+                if y <= a().tb || a().markup {
                     return LRESULT(0);
                 }
                 if a().fit {
@@ -2217,7 +2337,15 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     let mut p = POINT::default();
                     let _ = GetCursorPos(&mut p);
                     let _ = ScreenToClient(h, &mut p);
-                    let c = if p.y as f32 / sc() > a().tb && !a().pages.is_empty() {
+                    let s = sc();
+                    let (mx, my) = (p.x as f32 / s, p.y as f32 / s);
+                    let c = if a().ocr {
+                        if a().ocr_ok && hit(&ocr_corpo(), mx, my) {
+                            IDC_IBEAM
+                        } else {
+                            IDC_ARROW
+                        }
+                    } else if my > a().tb && !a().pages.is_empty() {
                         if a().markup {
                             if a().tool == T_TEXT {
                                 IDC_IBEAM
@@ -2238,13 +2366,24 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_KEYDOWN => {
                 let k = w_.0 as u16;
                 if a().ocr && k == VK_ESCAPE.0 {
-                    a().ocr = false;
+                    fechar_ocr();
                     invalidate();
                     return LRESULT(0);
                 }
                 let (_, vh) = view_size();
                 if app2d::key_down(VK_CONTROL.0) {
                     match k {
+                        0x43 if a().ocr && a().ocr_ok => {
+                            if ocr_copiar_selecao() || ocr_copiar_tudo() {
+                                ocr_copiado();
+                            }
+                        }
+                        0x41 if a().ocr && a().ocr_ok && !app2d::key_down(VK_SHIFT.0) => {
+                            let n = a().ocr_linhas.join("\n").encode_utf16().count() as u32;
+                            a().ocr_sel_a = 0;
+                            a().ocr_sel_b = n;
+                            invalidate();
+                        }
                         0x4F => open_dialog(),
                         0x53 => export(),
                         0x5A => {
@@ -2458,6 +2597,9 @@ fn main() {
         ocr_area: rf(0.0, 0.0, 0.0, 0.0),
         ocr_copiar: rf(0.0, 0.0, 0.0, 0.0),
         ocr_fechar: rf(0.0, 0.0, 0.0, 0.0),
+        ocr_sel_a: 0,
+        ocr_sel_b: 0,
+        ocr_sel_drag: false,
     });
     unsafe {
         let hi: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
