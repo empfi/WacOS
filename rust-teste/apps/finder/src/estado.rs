@@ -119,6 +119,8 @@ pub struct Fonts {
     pub go_row: IDWriteTextFormat,
     pub go_row_b: IDWriteTextFormat,
     pub go_head: IDWriteTextFormat,
+    pub addr_row: IDWriteTextFormat,
+    pub addr_row_b: IDWriteTextFormat,
 }
 /// controle do painel de Opções de Visualização (recalculado a cada desenho)
 #[derive(Clone, Copy)]
@@ -305,6 +307,8 @@ pub struct S {
     pub pack_bmps: HashMap<String, Option<ID2D1Bitmap>>,
     pub fmt_cache: HashMap<String, IDWriteTextFormat>,
     pub path_bar: bool,
+    /// barra de endereço no topo (opção "Mostrar Barra de Endereço")
+    pub addr_bar: bool,
     /// issue #302: Enter abre o item, F2 renomeia (como no Explorador); padrão: Enter renomeia, como no Mac
     pub enter_abre: bool,
     pub browse_zip: bool,
@@ -312,6 +316,11 @@ pub struct S {
     pub alt_path: bool,
     pub path_bar_user: bool,
     pub path_segs: Vec<PathSeg>,
+    // barra de endereço (campo de caminho no topo)
+    pub addr_open: bool,
+    pub addr: TextField,
+    pub addr_sugg: Vec<String>,
+    pub addr_sel: i32,
     pub view_opts: bool,
     pub opt_ctls: Vec<OptCtl>,
     pub opt_slider_drag: bool,
@@ -531,11 +540,16 @@ pub fn init(f: Fonts, ui_family: String, icon_family: String, body_weight: DWRIT
         pack_bmps: HashMap::new(),
         fmt_cache: HashMap::new(),
         path_bar: false,
+        addr_bar: false,
         enter_abre: false,
         browse_zip: false,
         alt_path: false,
         path_bar_user: false,
         path_segs: Vec::new(),
+        addr_open: false,
+        addr: TextField::default(),
+        addr_sugg: Vec::new(),
+        addr_sel: -1,
         view_opts: false,
         opt_ctls: Vec::new(),
         opt_slider_drag: false,

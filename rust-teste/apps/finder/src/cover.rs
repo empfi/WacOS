@@ -318,7 +318,7 @@ pub fn cover_flow_h() -> f32 {
         return 0.0;
     }
     let (_, h) = client_dip();
-    170f32.max(((h - s().lay.toolbar_h - s().lay.footer_h) * 0.5).floor())
+    170f32.max(((h - crate::endereco::top() - s().lay.footer_h) * 0.5).floor())
 }
 pub fn cover_flow_rect() -> RectF {
     let (sw, _) = client_dip();

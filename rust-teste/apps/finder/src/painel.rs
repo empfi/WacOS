@@ -187,7 +187,7 @@ fn tab_rect(i: usize) -> RectF {
     let (w_, _) = client_dip();
     let tw = (w_ - s().lay.sidebar_w - 34.0) / s().tabs.len() as f32;
     let x = s().lay.sidebar_w + i as f32 * tw;
-    rf(x, s().lay.toolbar_h, x + tw, s().lay.toolbar_h + TAB_H)
+    rf(x, crate::endereco::top(), x + tw, crate::endereco::top() + TAB_H)
 }
 fn tab_close_rect(i: usize) -> RectF {
     let r = tab_rect(i);
@@ -195,10 +195,10 @@ fn tab_close_rect(i: usize) -> RectF {
 }
 fn tab_plus_rect() -> RectF {
     let (w_, _) = client_dip();
-    rf(w_ - 34.0, s().lay.toolbar_h, w_, s().lay.toolbar_h + TAB_H)
+    rf(w_ - 34.0, crate::endereco::top(), w_, crate::endereco::top() + TAB_H)
 }
 pub fn hit_tab(p: Ponto) -> i32 {
-    if tab_bar_h() == 0.0 || p.y < s().lay.toolbar_h || p.y >= s().lay.toolbar_h + TAB_H {
+    if tab_bar_h() == 0.0 || p.y < crate::endereco::top() || p.y >= crate::endereco::top() + TAB_H {
         return -1;
     }
     (0..s().tabs.len()).find(|&i| inr(&tab_rect(i), p)).map(|i| i as i32).unwrap_or(-1)
@@ -208,7 +208,7 @@ pub unsafe fn draw_tab_bar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
         return;
     }
     let (w_, _) = client_dip();
-    let bar = rf(s().lay.sidebar_w, s().lay.toolbar_h, w_, s().lay.toolbar_h + TAB_H);
+    let bar = rf(s().lay.sidebar_w, crate::endereco::top(), w_, crate::endereco::top() + TAB_H);
     let dark = s().dark;
     b.SetColor(&if dark { col(0.10, 0.10, 0.11, 1.0) } else { col(0.88, 0.88, 0.89, 1.0) }); // abas de fundo mais escuras
     rt.FillRectangle(&bar, b);
@@ -246,7 +246,7 @@ pub unsafe fn draw_tab_bar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
 }
 /// clique na barra de abas: true se consumido
 pub fn tab_click(p: Ponto, middle: bool) -> bool {
-    if tab_bar_h() == 0.0 || p.x < s().lay.sidebar_w || p.y < s().lay.toolbar_h || p.y >= s().lay.toolbar_h + TAB_H {
+    if tab_bar_h() == 0.0 || p.x < s().lay.sidebar_w || p.y < crate::endereco::top() || p.y >= crate::endereco::top() + TAB_H {
         return false;
     }
     if inr(&tab_plus_rect(), p) {
@@ -269,7 +269,7 @@ pub fn tab_click(p: Ponto, middle: bool) -> bool {
 }
 // ---- busca e Lixeira
 fn scope_btn_rect(k: i32) -> RectF {
-    let y = s().lay.toolbar_h + tab_bar_h();
+    let y = crate::endereco::top() + tab_bar_h();
     let x = s().lay.sidebar_w + 62.0;
     let w0 = 122.0;
     let home = format!("{}{}{}", tr("“"), display_name(&s().search_home), tr("”"));
@@ -282,7 +282,7 @@ fn scope_btn_rect(k: i32) -> RectF {
 }
 pub fn trash_empty_rect() -> RectF {
     let (w_, _) = client_dip();
-    let y = s().lay.toolbar_h + tab_bar_h() + scope_bar_h();
+    let y = crate::endereco::top() + tab_bar_h() + scope_bar_h();
     rf(w_ - 16.0 - 82.0, y + 8.0, w_ - 16.0, y + TRASH_BAR_H - 8.0)
 }
 pub unsafe fn draw_trash_bar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1SolidColorBrush) {
@@ -290,7 +290,7 @@ pub unsafe fn draw_trash_bar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Sol
         return;
     }
     let (w_, _) = client_dip();
-    let y = s().lay.toolbar_h + tab_bar_h() + scope_bar_h();
+    let y = crate::endereco::top() + tab_bar_h() + scope_bar_h();
     let sw = s().lay.sidebar_w;
     let dark = s().dark;
     b.SetColor(&pal.bar);
@@ -312,7 +312,7 @@ pub unsafe fn draw_scope_bar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Sol
         return;
     }
     let (w_, _) = client_dip();
-    let y = s().lay.toolbar_h + tab_bar_h();
+    let y = crate::endereco::top() + tab_bar_h();
     let sw = s().lay.sidebar_w;
     let bar = rf(sw, y, w_, y + SCOPE_H);
     b.SetColor(&pal.bar);
@@ -339,7 +339,7 @@ pub fn scope_click(p: Ponto) -> bool {
     if !s().searching {
         return false;
     }
-    let y = s().lay.toolbar_h + tab_bar_h();
+    let y = crate::endereco::top() + tab_bar_h();
     if p.x < s().lay.sidebar_w || p.y < y || p.y >= y + SCOPE_H {
         return false;
     }

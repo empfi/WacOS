@@ -625,7 +625,7 @@ mod tests {
 
         let folder_chip = comum::pt(
             s().lay.sidebar_w + 200.0,
-            s().lay.toolbar_h + tab_bar_h() + 8.0,
+            crate::endereco::top() + tab_bar_h() + 8.0,
         );
         assert!(crate::painel::scope_click(folder_chip));
         assert_eq!(s().search_scope, 1);

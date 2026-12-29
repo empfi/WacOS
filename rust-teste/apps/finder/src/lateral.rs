@@ -387,6 +387,7 @@ pub fn finder_settings() {
     items.push(Item::sep());
     items.push(Item::new(tr("Mostrar Arquivos Ocultos"), 50).checked(s().show_hidden).shortcut("Ctrl+Shift+."));
     items.push(Item::new(tr("Mostrar Barra de Caminho"), 51).checked(s().path_bar).shortcut("Ctrl+Alt+P"));
+    items.push(Item::new(tr_pick("Mostrar Barra de Endereço", "Show Address Bar"), 58).checked(s().addr_bar));
     items.push(Item::new(tr("Enter Abre o Item (F2 Renomeia)"), 52).checked(s().enter_abre));
     items.push(Item::new(tr("Cache de miniaturas"), 53).checked(s().thumbnail_cache));
     items.push(Item::new(tr_pick("Calcular o Tamanho de Todas as Pastas", "Calculate All Folder Sizes"), 54).checked(s().calc_folder_sizes));
@@ -456,6 +457,8 @@ pub fn finder_settings() {
     } else if id == 57 {
         s().browse_zip = !s().browse_zip;
         crate::opcoes::save_options();
+    } else if id == 58 {
+        crate::endereco::toggle();
     }
     crate::invalidate();
 }

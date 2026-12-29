@@ -234,6 +234,7 @@ pub enum PaletteCmd {
     CopyPath,
     ToggleHidden,
     TogglePathBar,
+    ToggleAddressBar,
     ToggleFolderSizes,
     ToggleGitBadges,
     ViewIcons,
@@ -258,6 +259,7 @@ pub const ALL_CMDS: &[(PaletteCmd, &str, &str, &str)] = &[
     (PaletteCmd::CopyPath, "Copiar Caminho Completo", "Copy Full Path", "ctrl+alt+c pathname"),
     (PaletteCmd::ToggleHidden, "Mostrar ou Ocultar Arquivos Ocultos", "Toggle Hidden Files", "ctrl+shift+. dotfiles"),
     (PaletteCmd::TogglePathBar, "Mostrar ou Ocultar Barra de Caminho", "Toggle Path Bar", "ctrl+alt+p breadcrumb"),
+    (PaletteCmd::ToggleAddressBar, "Mostrar ou Ocultar Barra de Endereço", "Toggle Address Bar", "path edit location ctrl+l"),
     (PaletteCmd::ToggleFolderSizes, "Ativar ou Desativar Tamanhos de Pastas", "Toggle Background Folder Sizes", "size dir measure"),
     (PaletteCmd::ToggleGitBadges, "Mostrar ou Ocultar Estado do Git", "Toggle Git Status Badges", "git repo modified"),
     (PaletteCmd::ViewIcons, "Ver como Ícones", "View as Icons", "ctrl+1 grid"),
@@ -617,6 +619,7 @@ fn run_palette_cmd(cmd: PaletteCmd) {
             crate::opcoes::save_options();
             crate::invalidate();
         }
+        PaletteCmd::ToggleAddressBar => crate::endereco::toggle(),
         PaletteCmd::ToggleFolderSizes => {
             s().calc_folder_sizes = !s().calc_folder_sizes;
             crate::opcoes::save_options();

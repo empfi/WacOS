@@ -1084,7 +1084,7 @@ pub fn trash_bar_h() -> f32 {
 }
 /// fim das barras de cima
 pub fn top_h() -> f32 {
-    s().lay.toolbar_h + tab_bar_h() + scope_bar_h() + trash_bar_h() + crate::cover::cover_flow_h()
+    s().lay.toolbar_h + crate::endereco::bar_h() + tab_bar_h() + scope_bar_h() + trash_bar_h() + crate::cover::cover_flow_h()
 }
 pub fn content_rect() -> RectF {
     let (w_, h) = client_dip();

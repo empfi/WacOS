@@ -27,6 +27,7 @@ mod conflito; // GitLab #6: o alerta de nome repetido do Finder
 mod cover;
 mod desenho;
 mod drop;
+mod endereco;
 mod escolher;
 mod estado;
 mod nuvem;
@@ -426,6 +427,8 @@ fn create_formats() -> (Fonts, String, String, DWRITE_FONT_WEIGHT) {
         go_row: f(15.0, nw, l, m, false),
         go_row_b: f(15.0, DWRITE_FONT_WEIGHT_BOLD, l, m, false),
         go_head: f(13.0, sb, l, m, false),
+        addr_row: f(13.0, nw, l, m, false),
+        addr_row_b: f(13.0, sb, l, m, false),
     };
     (fonts, ui, icons, body)
 }
@@ -678,6 +681,7 @@ unsafe fn render_gfx(dc: &ID2D1DeviceContext) -> Result<()> {
     painel::draw_tab_bar(&rt, &pal, &b);
     painel::draw_scope_bar(&rt, &pal, &b);
     painel::draw_trash_bar(&rt, &pal, &b);
+    endereco::draw(&rt, &pal, &b);
     if s().view_opts {
         opcoes::draw_view_options(&rt, &pal, &b);
     }
@@ -795,6 +799,7 @@ unsafe fn render(rt: &ID2D1RenderTarget) {
     painel::draw_tab_bar(rt, &pal, &b);
     painel::draw_scope_bar(rt, &pal, &b);
     painel::draw_trash_bar(rt, &pal, &b);
+    endereco::draw(rt, &pal, &b);
     if s().view_opts {
         opcoes::draw_view_options(rt, &pal, &b);
     }
@@ -1044,6 +1049,9 @@ fn handle_key(mut vk: u16, lparam: isize) -> bool {
     if power::overlay_key(vk, shift, ctrl) {
         return true;
     }
+    if endereco::key(vk, shift, ctrl) {
+        return true; // barra de endereço em edição
+    }
     if ctrl && shift && vk == b'P' as u16 {
         power::palette_open(true);
         return true;
@@ -1234,7 +1242,11 @@ fn handle_key(mut vk: u16, lparam: isize) -> bool {
         }
     }
     if ctrl && !shift && ch(b'L') {
-        painel::go_open(true); // a barra de endereço do Windows (Ctrl+L): Ir para a Pasta
+        if s().addr_bar {
+            endereco::open(); // Ctrl+L: edita o caminho na barra de endereço
+        } else {
+            painel::go_open(true); // barra de endereço desligada: abre o Ir para a Pasta, como antes
+        }
         return true;
     }
     if ctrl && ch(b'V') {
@@ -1548,7 +1560,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
         }
         WM_SETCURSOR if loword(l.0 as usize) == HTCLIENT => {
             let d = cursor_dip();
-            let txt = (hit_tool(d) == TB_SEARCH as i32 && search_expanded()) || (s().rename_idx >= 0 && inr(&rename_rect(), d));
+            let txt = (hit_tool(d) == TB_SEARCH as i32 && search_expanded()) || (s().rename_idx >= 0 && inr(&rename_rect(), d)) || endereco::over_field(d);
             let edge = s().side_resize || COL_DRAG.get().0 || (over_side_edge(d) && !s().ql) || (!s().ql && na_divisoria_coluna(d));
             let _ = SetCursor(LoadCursorW(None, if edge { IDC_SIZEWE } else if txt { IDC_IBEAM } else { IDC_ARROW }).unwrap_or_default());
             return LRESULT(1);
@@ -1712,7 +1724,9 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             if power::overlay_char(c) {
                 return LRESULT(0);
             }
-            if s().go_open {
+            if endereco::is_open() {
+                endereco::char(c);
+            } else if s().go_open {
                 painel::go_char(c);
             } else if s().rename_idx >= 0 {
                 s().rename.on_char(c);
@@ -2040,8 +2054,10 @@ unsafe fn on_mouse_move(h: HWND, w: WPARAM, l: LPARAM) {
             kill_timer(T_AUTOSCROLL);
         }
     } else if w.0 & MK_LBUTTON.0 as usize != 0 && GetCapture() == h {
-        // arrastar para selecionar texto: busca, renomear ou nome do Salvar como
-        if s().search_focus {
+        // arrastar para selecionar texto: barra de endereço, busca, renomear ou nome do Salvar como
+        if s().addr_open {
+            endereco::drag(p);
+        } else if s().search_focus {
             let tf = s().f.search.clone();
             s().search.click(app2d::dw(), &tf, p, true);
             invalidate();
@@ -2096,6 +2112,9 @@ unsafe fn on_lbutton_down(h: HWND, w: WPARAM, l: LPARAM) {
     comum::dica::quer(h, ""); // o clique esconde a dica, como no Mac: ela ficava por cima do que abria (issue #1103)
     let p = to_dip(l);
     if power::overlay_click(p) || painel::go_click(p) || quicklook::ql_click(p) || cover::cover_flow_click(p) || opcoes::view_opts_click(p) || escolher::picker_click(p) {
+        return;
+    }
+    if endereco::click(p) {
         return;
     }
     if !s().ql && s().view == View::Columns {

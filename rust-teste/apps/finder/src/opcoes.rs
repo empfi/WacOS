@@ -160,6 +160,7 @@ pub fn save_options() {
         format!("colunasIcones={}", b(s.col_icons)),
         format!("colunasPrevia={}", b(s.col_preview)),
         format!("barraCaminho={}", b(if s.pick.on { s.path_bar_user } else { s.path_bar })),
+        format!("barraEndereco={}", b(s.addr_bar)),
     ];
     if s.side_width_set {
         l.push(format!("larguraLateral={}", s.lay.sidebar_w));
@@ -255,6 +256,7 @@ pub fn load_options() {
                 s.path_bar = v != 0.0;
                 s.lay.footer_h = s.lay.status_h + if s.path_bar || s.alt_path { lay::PATH_H } else { 0.0 }
             }
+            "barraEndereco" => s.addr_bar = v != 0.0,
             "larguraColuna" => col_lay::set_col_w(v as f32),
             "larguraLateral" => {
                 s.lay.sidebar_w = (v as f32).clamp(lay::SIDEBAR_MIN, lay::SIDEBAR_MAX);
@@ -387,7 +389,7 @@ fn set_view_ex(mut v: View, pessoa: bool) {
 // ---- o painel
 fn panel(height: f32) -> RectF {
     let (w_, _) = client_dip();
-    rf(w_ - 296.0, s().lay.toolbar_h + 10.0, w_ - 16.0, s().lay.toolbar_h + 10.0 + height)
+    rf(w_ - 296.0, crate::endereco::top() + 10.0, w_ - 16.0, crate::endereco::top() + 10.0 + height)
 }
 fn slider_track() -> RectF {
     s().opt_ctls.iter().find(|c| c.id == OPT_ICON_SLIDER).map(|c| c.r).unwrap_or(rf(0.0, 0.0, 0.0, 0.0))
